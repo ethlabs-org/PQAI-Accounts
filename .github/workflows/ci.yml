@@ -1,0 +1,478 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      foundry_version:
+        description: "Foundry toolchain channel/tag (must be >= v1.8.0 or nightly for lib/forge-std 6-field Vm.Gas)"
+        required: false
+        type: string
+        default: stable
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FOUNDRY_PROFILE: default
+  # lib/forge-std (commit 15b2df9) uses the 6-field EIP-8037 Vm.Gas struct (gasStateUsed),
+  # requiring Foundry >= v1.8.0 or nightly (fails on older forge 1.5.x with ABI decode error).
+  FOUNDRY_VERSION: ${{ inputs.foundry_version || 'stable' }}
+  LEANSPHINCS_CACHE: cache/leansphincs
+
+jobs:
+  build:
+    name: Build Foundry Contracts
+    runs-on: ubuntu-latest
+    # Cold via_ir compilation of LeanSphincsVerifier.sol (64 unrolled WOTS blocks) takes ~4m.
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Verify Foundry ABI compatibility with lib/forge-std
+        run: bash scripts/ci/check_foundry_version.sh
+
+      - name: Cache solc (svm)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.svm
+            ~/.cache/svm
+            ~/.local/share/svm
+          key: svm-${{ runner.os }}-${{ hashFiles('foundry.toml') }}
+
+      - name: Cache compiled Foundry artifacts (out/ + solidity-files-cache.json)
+        uses: actions/cache@v4
+        with:
+          path: |
+            out
+            cache/solidity-files-cache.json
+          key: foundry-build-${{ runner.os }}-${{ hashFiles('foundry.toml', '.gitmodules', 'src/**', 'test/**', 'script/**') }}
+          restore-keys: |
+            foundry-build-${{ runner.os }}-${{ hashFiles('foundry.toml', '.gitmodules') }}
+            foundry-build-${{ runner.os }}-
+
+      - name: Build contracts & inspect sizes
+        run: forge build --sizes
+
+      - name: Upload compiled artifacts and content-hash build cache
+        uses: actions/upload-artifact@v4
+        with:
+          name: foundry-build
+          path: |
+            out/
+            cache/solidity-files-cache.json
+          retention-days: 1
+
+  python-vectors:
+    name: EthLib Reference Signer Vectors
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install pycryptodome
+        run: |
+          uv venv .venv
+          uv pip install --python .venv/bin/python pycryptodome
+
+      - name: Verify EthLib vector checksums
+        working-directory: signers/leansphincs-ethlib/vectors
+        run: sha256sum -c SHA256SUMS
+
+      - name: Run EthLib leanSPHINCS test vectors (35 vectors)
+        run: .venv/bin/python signers/leansphincs-ethlib/test_vectors.py
+
+  forge-test:
+    name: Forge Unit, FFI & Emulation Tests
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Verify Foundry ABI compatibility with lib/forge-std
+        run: bash scripts/ci/check_foundry_version.sh
+
+      - name: Restore solc (svm) cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.svm
+            ~/.cache/svm
+            ~/.local/share/svm
+          key: svm-${{ runner.os }}-${{ hashFiles('foundry.toml') }}
+
+      - name: Download compiled artifacts and build cache (avoids via_ir recompile)
+        uses: actions/download-artifact@v4
+        with:
+          name: foundry-build
+          path: .
+
+      - name: Setup uv & Python 3.12 for vm.ffi signer
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install pycryptodome and expose python3 on PATH
+        run: |
+          uv venv .venv
+          uv pip install --python .venv/bin/python pycryptodome
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Cache leanSPHINCS top-tree signer cache
+        uses: actions/cache@v4
+        with:
+          path: cache/leansphincs
+          key: leansphincs-cache-${{ hashFiles('signers/leansphincs-ethlib/leansphincs.py', 'test/**/*.sol') }}
+          restore-keys: |
+            leansphincs-cache-
+
+      - name: Run full Forge test suite (unit, FFI, EIP-8141 emulated frames, adversarial)
+        run: forge test -vv --gas-report
+
+  adversarial:
+    name: Adversarial & 4-Way Differential Fuzzing
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Restore solc (svm) cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.svm
+            ~/.cache/svm
+            ~/.local/share/svm
+          key: svm-${{ runner.os }}-${{ hashFiles('foundry.toml') }}
+
+      - name: Download compiled artifacts and build cache
+        uses: actions/download-artifact@v4
+        with:
+          name: foundry-build
+          path: .
+
+      - name: Setup uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install pycryptodome and expose python3 on PATH
+        run: |
+          uv venv .venv
+          uv pip install --python .venv/bin/python pycryptodome
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Cache leanSPHINCS top-tree signer cache
+        uses: actions/cache@v4
+        with:
+          path: cache/leansphincs
+          key: leansphincs-cache-${{ hashFiles('signers/leansphincs-ethlib/leansphincs.py', 'test/**/*.sol') }}
+          restore-keys: |
+            leansphincs-cache-
+
+      - name: Run Forge adversarial & fuzz suite (1,000 fuzz runs)
+        run: forge test --match-path "test/adversarial/*" -vv --fuzz-runs 1000
+
+      - name: Run golf differential equivalence suite (107 cases + msg.value)
+        run: python3 golf/test_differential.py --out-dir out
+
+      - name: Run 4-way Python oracle vs Anvil differential fuzz suite
+        run: python3 test/adversarial/differential_fuzz.py --swar-runs 5000 --bitflip-fuzz 64
+
+  frame-emulation:
+    name: EIP-8141 FrameOps Emulation & Drift Check
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Restore solc (svm) cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.svm
+            ~/.cache/svm
+            ~/.local/share/svm
+          key: svm-${{ runner.os }}-${{ hashFiles('foundry.toml') }}
+
+      - name: Download compiled artifacts and build cache
+        uses: actions/download-artifact@v4
+        with:
+          name: foundry-build
+          path: .
+
+      - name: Setup uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install pycryptodome and expose python3 on PATH
+        run: |
+          uv venv .venv
+          uv pip install --python .venv/bin/python pycryptodome
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Cache leanSPHINCS top-tree signer cache
+        uses: actions/cache@v4
+        with:
+          path: cache/leansphincs
+          key: leansphincs-cache-${{ hashFiles('signers/leansphincs-ethlib/leansphincs.py', 'test/**/*.sol') }}
+          restore-keys: |
+            leansphincs-cache-
+
+      - name: Ensure solc 0.8.33 is available for test/frame/emulate.py
+        run: |
+          if [ ! -x "$HOME/.svm/0.8.33/solc-0.8.33" ] \
+             && [ ! -x "$HOME/.cache/svm/0.8.33/solc-0.8.33" ] \
+             && [ ! -x "$HOME/.local/share/svm/0.8.33/solc-0.8.33" ]; then
+            forge build
+          fi
+
+      - name: Regenerate FrameOps emulator and verify zero drift
+        run: bash scripts/ci/check_emulate.sh
+
+      - name: Run FrameOpsOpt & LeanSphincsFrameAccountOpt parity and gas checks
+        run: python3 golf/bench_frame_ops.py
+
+      - name: Run EIP-8141 emulated frame account tests
+        run: forge test --match-contract "LeanSphincsFrameAccountTest|SimpleBunkerModeAccountTest|SimpleSphincsAccountTest" -vv
+
+  js-sweeper:
+    name: "@ethlabs/pq-sweeper (TypeScript)"
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: js/package-lock.json
+
+      - name: Install Foundry (anvil for sweeper integration tests)
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Download compiled artifacts (out/)
+        uses: actions/download-artifact@v4
+        with:
+          name: foundry-build
+          path: .
+
+      - name: Install @ethlabs/pq-sweeper dependencies
+        working-directory: js
+        run: npm ci
+
+      - name: Typecheck TypeScript
+        working-directory: js
+        run: npm run typecheck
+
+      - name: Build @ethlabs/pq-sweeper
+        working-directory: js
+        run: npm run build
+
+      - name: Run @ethlabs/pq-sweeper tests against Anvil
+        working-directory: js
+        run: npm test
+
+  opcode-policy:
+    name: EIP-8141 / ERC-7562 / EIP-170 Policy & Reproducibility
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Foundry (anvil + svm for live runtime inspection & gen_opt.py --check)
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Restore solc (svm) cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.svm
+            ~/.cache/svm
+            ~/.local/share/svm
+          key: svm-${{ runner.os }}-${{ hashFiles('foundry.toml') }}
+
+      - name: Download compiled artifacts and build cache
+        uses: actions/download-artifact@v4
+        with:
+          name: foundry-build
+          path: .
+
+      - name: Ensure solc 0.8.33 is available for golf/gen_opt.py --check
+        run: |
+          if [ ! -x "$HOME/.svm/0.8.33/solc-0.8.33" ] \
+             && [ ! -x "$HOME/.cache/svm/0.8.33/solc-0.8.33" ] \
+             && [ ! -x "$HOME/.local/share/svm/0.8.33/solc-0.8.33" ]; then
+            forge build
+          fi
+
+      - name: Verify src/optimized/ generator reproducibility (zero drift)
+        run: python3 golf/gen_opt.py --check
+
+      - name: Run opcode & EIP-170 scanner self-test
+        run: python3 scripts/ci/check_opcodes.py --self-test
+
+      - name: Audit compiled & live-deployed bytecode against EIP-8141 / ERC-7562 / EIP-170 policy
+        run: >
+          python3 scripts/ci/check_opcodes.py
+          --out-dir out
+          --live-code
+          --json opcode-report.json
+          --markdown opcode-summary.md
+
+      - name: Publish opcode policy summary
+        if: always() && hashFiles('opcode-summary.md') != ''
+        run: cat opcode-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload opcode policy report
+        if: always() && hashFiles('opcode-report.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: opcode-policy-report
+          path: opcode-report.json
+          retention-days: 7
+
+  gas-budget:
+    name: Gas Regression & EIP-8141 100k Cap
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Restore solc (svm) cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.svm
+            ~/.cache/svm
+            ~/.local/share/svm
+          key: svm-${{ runner.os }}-${{ hashFiles('foundry.toml') }}
+
+      - name: Download compiled artifacts and build cache (avoids via_ir recompile)
+        uses: actions/download-artifact@v4
+        with:
+          name: foundry-build
+          path: .
+
+      - name: Setup uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install pycryptodome and expose python3 on PATH
+        run: |
+          uv venv .venv
+          uv pip install --python .venv/bin/python pycryptodome
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Cache leanSPHINCS top-tree signer cache
+        uses: actions/cache@v4
+        with:
+          path: cache/leansphincs
+          key: leansphincs-cache-${{ hashFiles('signers/leansphincs-ethlib/leansphincs.py', 'test/**/*.sol') }}
+          restore-keys: |
+            leansphincs-cache-
+
+      - name: Enforce gas regression ceilings & EIP-8141 MAX_VERIFY_GAS (< 100k)
+        run: >
+          python3 scripts/ci/check_gas.py
+          --out-dir out
+          --require-optimized
+          --verify-frame
+          --json gas-report.json
+          --markdown gas-summary.md
+
+      - name: Print EIP-8141 frame-tx gas formula summary
+        run: python3 script/frame-tx-gas.py
+
+      - name: Publish gas budget summary
+        if: always() && hashFiles('gas-summary.md') != ''
+        run: cat gas-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload gas budget report
+        if: always() && hashFiles('gas-report.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: gas-budget-report
+          path: gas-report.json
+          retention-days: 7

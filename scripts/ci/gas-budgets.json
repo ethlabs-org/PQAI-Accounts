@@ -1,0 +1,59 @@
+{
+  "$schema_version": 1,
+  "description": "Gas baselines, tight Wave 2 regression ceilings, and EIP-8141 MAX_VERIFY_GAS assertions for PQAI-Accounts.",
+  "eip8141": {
+    "spec_commit": "lightclient/EIPs@040e94a488a536414436b5a574ccca9355f088ce",
+    "max_verify_gas": 100000,
+    "frame_tx_intrinsic_cost": 12000,
+    "frame_tx_per_frame_cost": 475,
+    "tx_value_cost": 6000,
+    "standard_token_cost": 4,
+    "total_cost_floor_per_token": 16,
+    "frame_count": 3,
+    "proof_len_bytes": 7740,
+    "claim_len_bytes": 64,
+    "proof_cold_entry_gas": 2600,
+    "proof_frame_slack_gas": 100,
+    "verify_frame_account_gas": 12300,
+    "verify_frame_opt_account_gas": 11024,
+    "enshrined_leansphincs_gas": 13200,
+    "enshrined_warm_entry_gas": 100,
+    "sender_transfer_gas": 2600
+  },
+  "baselines": {
+    "LeanSphincsProofVerifier": {
+      "artifact": "LeanSphincsVerifier.sol/LeanSphincsProofVerifier.json",
+      "kind": "proof_verifier",
+      "baseline_exec_gas": 98624,
+      "max_exec_gas": 100000,
+      "enforce_eip8141_cap": false,
+      "note": "Unoptimized baseline reference verifier (~98,624..98,628 exec gas; ~113,628 validation prefix > 100,000 MAX_VERIFY_GAS). Regression ceiling guards against accidental regressions."
+    },
+    "LeanSphincsVerifier": {
+      "artifact": "LeanSphincsVerifier.sol/LeanSphincsVerifier.json",
+      "kind": "abi_verifier",
+      "baseline_exec_gas": 111188,
+      "max_exec_gas": 113000,
+      "enforce_eip8141_cap": false,
+      "note": "Unoptimized ABI convenience verifier verify(bytes32,bytes32,bytes) -> bool."
+    }
+  },
+  "optimized": {
+    "source_prefixes": ["src/optimized/"],
+    "enforce_strict_under_max_verify_gas": true,
+    "max_validation_prefix_gas": 99999,
+    "ceilings": {
+      "LeanSphincsProofVerifierOpt": {
+        "baseline_exec_gas": 54905,
+        "max_exec_gas": 56000,
+        "note": "Wave 2 hand-scheduled Prague EVM PROOF verifier (54,903..54,905 exec; 69,905 conservative / ~68,629 full Wave 2 validation prefix vs 100,000 MAX_VERIFY_GAS)."
+      },
+      "LeanSphincsVerifierOpt.verify()": {
+        "baseline_exec_gas": 56793,
+        "max_exec_gas": 58000,
+        "note": "Wave 2 hand-scheduled Prague EVM ABI verifier (56,791..56,793 exec gas)."
+      }
+    },
+    "note": "All optimized leanSPHINCS PROOF-frame verifiers under src/optimized/ (or passed via --optimized-target) MUST achieve total EIP-8141 validation prefix strictly < 100,000 MAX_VERIFY_GAS and stay within tight per-contract Wave 2 regression ceilings."
+  }
+}

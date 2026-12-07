@@ -1,0 +1,178 @@
+{
+  "$schema_version": 1,
+  "description": "EIP-8141 & ERC-7562 bytecode opcode policy for PQAI-Accounts verifiers, frame helpers, validation accounts, factories, and EIP-7702 sweeper.",
+  "max_code_size": 24576,
+  "spec_references": [
+    "EIP-170: Contract code size limit (24,576 bytes deployed runtime bytecode)",
+    "EIP-8141 (lightclient/EIPs@040e94a488a536414436b5a574ccca9355f088ce): PROOF-frame pure context & VERIFY-frame validation rules",
+    "ERC-7562: Account Abstraction Validation Scope Rules (OP-011 banned opcodes)"
+  ],
+  "profiles": {
+    "proof_verifier_pure": {
+      "description": "EIP-8141 PROOF-frame contract verifier (pure context: no state, context, block, log, frame, call, create, or selfdestruct opcodes).",
+      "forbidden": [
+        "0x30", "0x31", "0x32", "0x33",
+        "0x3a", "0x3b", "0x3c", "0x3f",
+        "0x40", "0x41", "0x42", "0x43", "0x44", "0x45", "0x46", "0x47", "0x48", "0x49", "0x4a", "0x4b",
+        "0x54", "0x55", "0x5a", "0x5c", "0x5d",
+        "0xa0", "0xa1", "0xa2", "0xa3", "0xa4",
+        "0xaa", "0xab", "0xac", "0xad", "0xae", "0xaf",
+        "0xb0", "0xb1", "0xb2", "0xb3", "0xb4", "0xb5",
+        "0xf0", "0xf1", "0xf2", "0xf4", "0xf5", "0xfa", "0xff"
+      ],
+      "required": ["0x20"]
+    },
+    "ecdsa_proof_verifier_pure": {
+      "description": "EIP-8141 PROOF-frame secp256k1 verifier: pure context except STATICCALL (0xfa) to ecrecover precompile (0x01).",
+      "forbidden": [
+        "0x30", "0x31", "0x32", "0x33",
+        "0x3a", "0x3b", "0x3c", "0x3f",
+        "0x40", "0x41", "0x42", "0x43", "0x44", "0x45", "0x46", "0x47", "0x48", "0x49", "0x4a", "0x4b",
+        "0x54", "0x55", "0x5a", "0x5c", "0x5d",
+        "0xa0", "0xa1", "0xa2", "0xa3", "0xa4",
+        "0xaa", "0xab", "0xac", "0xad", "0xae", "0xaf",
+        "0xb0", "0xb1", "0xb2", "0xb3", "0xb4", "0xb5",
+        "0xf0", "0xf1", "0xf2", "0xf4", "0xf5", "0xff"
+      ],
+      "allowlist": {
+        "0xfa": "STATICCALL to ecrecover precompile (address 0x01) is permitted in EIP-8141 PROOF pure context"
+      },
+      "required": ["0xfa"]
+    },
+    "abi_verifier_pure": {
+      "description": "Pure ABI convenience verifier (e.g. LeanSphincsVerifier.verify): no state, context, block, log, frame, call, create, or selfdestruct opcodes.",
+      "forbidden": [
+        "0x30", "0x31", "0x32", "0x33",
+        "0x3a", "0x3b", "0x3c", "0x3f",
+        "0x40", "0x41", "0x42", "0x43", "0x44", "0x45", "0x46", "0x47", "0x48", "0x49", "0x4a", "0x4b",
+        "0x54", "0x55", "0x5a", "0x5c", "0x5d",
+        "0xa0", "0xa1", "0xa2", "0xa3", "0xa4",
+        "0xaa", "0xab", "0xac", "0xad", "0xae", "0xaf",
+        "0xb0", "0xb1", "0xb2", "0xb3", "0xb4", "0xb5",
+        "0xf0", "0xf1", "0xf2", "0xf4", "0xf5", "0xfa", "0xff"
+      ],
+      "required": ["0x20"]
+    },
+    "frame_ops_helper": {
+      "description": "Stateless EIP-8141 FrameOps.yul delegatecall helper: must emit all 5 EIP-8141 opcodes and contain no storage, block/env, log, call, create, or selfdestruct opcodes.",
+      "forbidden": [
+        "0x31", "0x32",
+        "0x3a", "0x3b", "0x3c", "0x3f",
+        "0x40", "0x41", "0x42", "0x43", "0x44", "0x45", "0x46", "0x47", "0x48", "0x49", "0x4a", "0x4b",
+        "0x54", "0x55", "0x5a", "0x5c", "0x5d",
+        "0xa0", "0xa1", "0xa2", "0xa3", "0xa4",
+        "0xf0", "0xf1", "0xf2", "0xf4", "0xf5", "0xfa", "0xff"
+      ],
+      "allowlist": {
+        "0x30": "ADDRESS is used strictly to reject direct (non-DELEGATECALL) calls via eq(address(), loadimmutable(\"self\"))"
+      },
+      "required": ["0xaa", "0xb0", "0xb2", "0xb3", "0xb4"]
+    },
+    "validation_account": {
+      "description": "ERC-4337 / EIP-8141 smart account validation contracts: enforces ERC-7562 OP-011 and EIP-8141 validation opcode bans (no block/env, ORIGIN, GASPRICE, SELFBALANCE, CREATE, CREATE2, CALLCODE, SELFDESTRUCT).",
+      "forbidden": [
+        "0x32", "0x3a",
+        "0x40", "0x41", "0x42", "0x43", "0x44", "0x45", "0x47", "0x48", "0x49", "0x4a", "0x4b",
+        "0xf0", "0xf2", "0xf5", "0xff"
+      ],
+      "required": []
+    },
+    "account_factory": {
+      "description": "ERC-4337 / EIP-8141 deploy-frame account factory: allows CREATE2 for counterfactual deployment, bans block/env, ORIGIN, GASPRICE, CALLCODE, and SELFDESTRUCT.",
+      "forbidden": [
+        "0x32", "0x3a",
+        "0x40", "0x41", "0x42", "0x43", "0x44", "0x45", "0x47", "0x48", "0x49", "0x4a", "0x4b",
+        "0xf2", "0xff"
+      ],
+      "required": []
+    },
+    "stateless_sweeper": {
+      "description": "EIP-7702 Sweeper7702 delegation target: must be completely stateless (no storage/transient storage, no DELEGATECALL/CALLCODE/CREATE/CREATE2/SELFDESTRUCT).",
+      "forbidden": [
+        "0x40", "0x41", "0x42", "0x43", "0x44", "0x45", "0x48", "0x49", "0x4a", "0x4b",
+        "0x54", "0x55", "0x5c", "0x5d",
+        "0xf0", "0xf2", "0xf4", "0xf5", "0xff"
+      ],
+      "required": []
+    }
+  },
+  "contracts": [
+    {
+      "name": "LeanSphincsProofVerifier",
+      "artifact": "LeanSphincsVerifier.sol/LeanSphincsProofVerifier.json",
+      "profile": "proof_verifier_pure",
+      "required": true
+    },
+    {
+      "name": "LeanSphincsVerifier",
+      "artifact": "LeanSphincsVerifier.sol/LeanSphincsVerifier.json",
+      "profile": "abi_verifier_pure",
+      "required": true
+    },
+    {
+      "name": "EcdsaProofVerifier",
+      "artifact": "EcdsaProofVerifier.sol/EcdsaProofVerifier.json",
+      "profile": "ecdsa_proof_verifier_pure",
+      "required": true
+    },
+    {
+      "name": "FrameOps",
+      "artifact": "FrameOps.yul/FrameOps.json",
+      "profile": "frame_ops_helper",
+      "required": true
+    },
+    {
+      "name": "LeanSphincsSimpleAccount",
+      "artifact": "LeanSphincsSimpleAccount.sol/LeanSphincsSimpleAccount.json",
+      "profile": "validation_account",
+      "required": true
+    },
+    {
+      "name": "LeanSphincsDualKeyAccount",
+      "artifact": "LeanSphincsDualKeyAccount.sol/LeanSphincsDualKeyAccount.json",
+      "profile": "validation_account",
+      "required": true
+    },
+    {
+      "name": "LeanSphincsFrameAccount",
+      "artifact": "LeanSphincsFrameAccount.sol/LeanSphincsFrameAccount.json",
+      "profile": "validation_account",
+      "required": true
+    },
+    {
+      "name": "SimpleSphincsAccount",
+      "artifact": "SimpleSphincsAccount.sol/SimpleSphincsAccount.json",
+      "profile": "validation_account",
+      "required": true
+    },
+    {
+      "name": "SimpleBunkerModeAccount",
+      "artifact": "SimpleBunkerModeAccount.sol/SimpleBunkerModeAccount.json",
+      "profile": "validation_account",
+      "required": true,
+      "allowlist": {
+        "0x42": "TIMESTAMP is used solely in EIP-1271 isValidSignature() registry expiry check (block.timestamp <= signedUntil[hash]); unreachable from validateUserOp and _verifyFrame"
+      }
+    },
+    {
+      "name": "Sweeper7702",
+      "artifact": "Sweeper7702.sol/Sweeper7702.json",
+      "profile": "stateless_sweeper",
+      "required": true
+    }
+  ],
+  "auto_discover": {
+    "source_prefixes": ["src/optimized/"],
+    "skip_name_contains": ["Test", "Mock", "Script"],
+    "rules": [
+      { "name_contains": "Factory", "profile": "account_factory" },
+      { "name_contains": "EcdsaProofVerifier", "profile": "ecdsa_proof_verifier_pure" },
+      { "name_contains": "ProofVerifier", "profile": "proof_verifier_pure" },
+      { "name_contains": "Verifier", "profile": "abi_verifier_pure" },
+      { "name_contains": "FrameOps", "profile": "frame_ops_helper" },
+      { "name_contains": "Account", "profile": "validation_account" },
+      { "name_contains": "Sweeper", "profile": "stateless_sweeper" }
+    ],
+    "default_profile": "proof_verifier_pure"
+  }
+}
